@@ -385,17 +385,24 @@ function createBackend_(P) {
   A.serviceGet = { roles: ['admin','kasir'], run: function(p){ var x=db.all('Services').filter(function(a){return a.id===int(p.id,'Service',1,1e12);})[0]; if(!x) fail('Data service tidak ditemukan.'); return pubService(x); } };
 
   /* ----- penawaran harga (quotation) ----- */
-  function quoteItems(x) {
-    var arr = [];
-    try { arr = JSON.parse(x.items || '[]'); } catch (e) { arr = []; }
-    return Array.isArray(arr) ? arr : [];
+  /* Kolom "items" berisi array baris barang/jasa (mode dengan total, format lama) ATAU objek
+     { show_total: false, lines: [...] } untuk penawaran "per item saja" (tanpa jumlah total).
+     Dengan begitu tabel Quotes tidak perlu kolom baru dan penawaran lama tetap terbaca. */
+  function quoteParsed(x) {
+    var v = null;
+    try { v = JSON.parse(x.items || '[]'); } catch (e) { v = null; }
+    if (Array.isArray(v)) { return { show_total: true, lines: v }; }
+    if (v && Array.isArray(v.lines)) { return { show_total: v.show_total !== false, lines: v.lines }; }
+    return { show_total: true, lines: [] };
   }
+  function quoteItems(x) { return quoteParsed(x).lines; }
   function pubQuote(x, withItems) {
     var o = { id: x.id, quote_no: x.quote_no, date: x.date, valid_days: x.valid_days, valid_until: x.valid_until,
               customer_name: x.customer_name, customer_phone: x.customer_phone, customer_addr: x.customer_addr,
               subtotal: x.subtotal, discount_type: x.discount_type, discount_value: x.discount_value, discount_amount: x.discount_amount,
               tax_rate: x.tax_rate, tax_amount: x.tax_amount, grand_total: x.grand_total,
-              user_id: x.user_id, user_name: x.user_name, created_at: x.created_at, updated_at: x.updated_at };
+              user_id: x.user_id, user_name: x.user_name, created_at: x.created_at, updated_at: x.updated_at,
+              show_total: quoteParsed(x).show_total };
     if (withItems) { o.items = quoteItems(x); o.note = x.note; o.verify_code = quoteVerifyCode(x); } else { o.item_count = quoteItems(x).length; }
     return o;
   }
@@ -427,7 +434,7 @@ function createBackend_(P) {
     return {
       store_name: s.store_name, store_phone: s.store_phone, store_logo: s.store_logo,
       quote_no: x.quote_no, date: x.date, valid_until: x.valid_until, expired: x.valid_until < fmtDate_(P.now()),
-      customer: x.customer_name, cashier: x.user_name, updated_at: x.updated_at,
+      customer: x.customer_name, cashier: x.user_name, updated_at: x.updated_at, show_total: quoteParsed(x).show_total,
       items: quoteItems(x).map(function (i) { return { name: i.name, qty: i.qty, price: i.price, subtotal: i.subtotal }; }),
       subtotal: x.subtotal, discount_amount: x.discount_amount, tax_rate: x.tax_rate, tax_amount: x.tax_amount, grand_total: x.grand_total
     };
@@ -449,6 +456,7 @@ function createBackend_(P) {
       items.push({ name: name, qty: qty, price: price, subtotal: sub });
     });
     subtotal = round2_(subtotal);
+    var showTotal = !(p.show_total === false || p.show_total === 0 || p.show_total === '0' || p.show_total === 'false');
     var discType = p.discount_type || 'none';
     if (['none', 'percent', 'amount'].indexOf(discType) < 0) { fail('Jenis diskon tidak valid.'); }
     var discValue = discType === 'none' ? 0 : num(p.discount_value || 0, 'Diskon', 0, 1e12);
@@ -461,7 +469,8 @@ function createBackend_(P) {
     var o = {
       date: date, valid_days: validDays, valid_until: addDays_(date, validDays),
       customer_name: str(p.customer_name, 100, 'Nama pelanggan', false), customer_phone: str(p.customer_phone, 30, 'Telepon', false),
-      customer_addr: str(p.customer_addr, 250, 'Alamat', false), items: JSON.stringify(items),
+      customer_addr: str(p.customer_addr, 250, 'Alamat', false),
+      items: showTotal ? JSON.stringify(items) : JSON.stringify({ show_total: false, lines: items }),
       subtotal: subtotal, discount_type: discType, discount_value: discValue, discount_amount: tot.discount,
       tax_rate: taxRate, tax_amount: tot.tax, grand_total: tot.grand, note: str(p.note, 1000, 'Catatan', false), updated_at: now
     };

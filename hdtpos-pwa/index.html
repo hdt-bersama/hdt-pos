@@ -312,6 +312,7 @@ table.t{ width:100%; border-collapse:collapse; font-size:14px; }
 .inv-mid table.kv{ font-size:9pt; } .inv-mid table.kv td:first-child{ padding-right:46px; }
 .inv table.items{ width:100%; border-collapse:collapse; font-size:9pt; }
 .inv .items th{ padding:5px 6px; font-weight:700; text-align:center; background:#f3f3f3; border:1px solid #bbb; border-bottom:3px double #bbb; } .inv .items td{ padding:5px 6px; border:1px solid #ccc; vertical-align:top; } .inv .items td.r{ text-align:right; white-space:nowrap; } .inv .items td.c{ text-align:center; }
+.inv-pernote{ margin:12px 0 0; font-size:8.7pt; font-style:italic; color:#555; text-align:right; }
 .inv-tot{ width:78mm; margin:12px 0 0 auto; font-size:9pt; } .inv-tot .row{ display:flex; justify-content:space-between; gap:12px; padding:3px 5px; }
 .inv-tot .row.big{ font-weight:700; background:#f3f3f3; border:1px solid #ccc; padding:5px; margin-bottom:8px; } .inv-tot .row.b{ font-weight:700; } .inv-tot .lbl{ padding:3px 5px; font-weight:700; }
 .inv-note{ clear:both; margin:16px 0 0; font-size:8.7pt; } .inv-note b{ display:block; margin-bottom:4px; } .inv-note ol{ margin:0; padding-left:16px; } .inv-note ol li{ margin-bottom:2px; overflow-wrap:anywhere; }
@@ -2465,17 +2466,24 @@ function createBackend_(P) {
   A.serviceGet = { roles: ['admin','kasir'], run: function(p){ var x=db.all('Services').filter(function(a){return a.id===int(p.id,'Service',1,1e12);})[0]; if(!x) fail('Data service tidak ditemukan.'); return pubService(x); } };
 
   /* ----- penawaran harga (quotation) ----- */
-  function quoteItems(x) {
-    var arr = [];
-    try { arr = JSON.parse(x.items || '[]'); } catch (e) { arr = []; }
-    return Array.isArray(arr) ? arr : [];
+  /* Kolom "items" berisi array baris barang/jasa (mode dengan total, format lama) ATAU objek
+     { show_total: false, lines: [...] } untuk penawaran "per item saja" (tanpa jumlah total).
+     Dengan begitu tabel Quotes tidak perlu kolom baru dan penawaran lama tetap terbaca. */
+  function quoteParsed(x) {
+    var v = null;
+    try { v = JSON.parse(x.items || '[]'); } catch (e) { v = null; }
+    if (Array.isArray(v)) { return { show_total: true, lines: v }; }
+    if (v && Array.isArray(v.lines)) { return { show_total: v.show_total !== false, lines: v.lines }; }
+    return { show_total: true, lines: [] };
   }
+  function quoteItems(x) { return quoteParsed(x).lines; }
   function pubQuote(x, withItems) {
     var o = { id: x.id, quote_no: x.quote_no, date: x.date, valid_days: x.valid_days, valid_until: x.valid_until,
               customer_name: x.customer_name, customer_phone: x.customer_phone, customer_addr: x.customer_addr,
               subtotal: x.subtotal, discount_type: x.discount_type, discount_value: x.discount_value, discount_amount: x.discount_amount,
               tax_rate: x.tax_rate, tax_amount: x.tax_amount, grand_total: x.grand_total,
-              user_id: x.user_id, user_name: x.user_name, created_at: x.created_at, updated_at: x.updated_at };
+              user_id: x.user_id, user_name: x.user_name, created_at: x.created_at, updated_at: x.updated_at,
+              show_total: quoteParsed(x).show_total };
     if (withItems) { o.items = quoteItems(x); o.note = x.note; o.verify_code = quoteVerifyCode(x); } else { o.item_count = quoteItems(x).length; }
     return o;
   }
@@ -2507,7 +2515,7 @@ function createBackend_(P) {
     return {
       store_name: s.store_name, store_phone: s.store_phone, store_logo: s.store_logo,
       quote_no: x.quote_no, date: x.date, valid_until: x.valid_until, expired: x.valid_until < fmtDate_(P.now()),
-      customer: x.customer_name, cashier: x.user_name, updated_at: x.updated_at,
+      customer: x.customer_name, cashier: x.user_name, updated_at: x.updated_at, show_total: quoteParsed(x).show_total,
       items: quoteItems(x).map(function (i) { return { name: i.name, qty: i.qty, price: i.price, subtotal: i.subtotal }; }),
       subtotal: x.subtotal, discount_amount: x.discount_amount, tax_rate: x.tax_rate, tax_amount: x.tax_amount, grand_total: x.grand_total
     };
@@ -2529,6 +2537,7 @@ function createBackend_(P) {
       items.push({ name: name, qty: qty, price: price, subtotal: sub });
     });
     subtotal = round2_(subtotal);
+    var showTotal = !(p.show_total === false || p.show_total === 0 || p.show_total === '0' || p.show_total === 'false');
     var discType = p.discount_type || 'none';
     if (['none', 'percent', 'amount'].indexOf(discType) < 0) { fail('Jenis diskon tidak valid.'); }
     var discValue = discType === 'none' ? 0 : num(p.discount_value || 0, 'Diskon', 0, 1e12);
@@ -2541,7 +2550,8 @@ function createBackend_(P) {
     var o = {
       date: date, valid_days: validDays, valid_until: addDays_(date, validDays),
       customer_name: str(p.customer_name, 100, 'Nama pelanggan', false), customer_phone: str(p.customer_phone, 30, 'Telepon', false),
-      customer_addr: str(p.customer_addr, 250, 'Alamat', false), items: JSON.stringify(items),
+      customer_addr: str(p.customer_addr, 250, 'Alamat', false),
+      items: showTotal ? JSON.stringify(items) : JSON.stringify({ show_total: false, lines: items }),
       subtotal: subtotal, discount_type: discType, discount_value: discValue, discount_amount: tot.discount,
       tax_rate: taxRate, tax_amount: tot.tax, grand_total: tot.grand, note: str(p.note, 1000, 'Catatan', false), updated_at: now
     };
@@ -3223,15 +3233,19 @@ function touchOutbox_() { scheduleSave_(); updateSyncBadge(); }
 function requeueOrphanQuotes_() {
   (OFF.state.tables.Quotes || []).forEach(function (r) {
     if (r.id >= 0 || findPendingCreate_('Quotes', r.id)) { return; }
-    var items = [];
-    try { items = JSON.parse(r.items || '[]'); } catch (e) { items = []; }
+    var items = [], showTotal = true;
+    try {
+      var pj = JSON.parse(r.items || '[]');
+      if (Array.isArray(pj)) { items = pj; } else if (pj && Array.isArray(pj.lines)) { items = pj.lines; showTotal = pj.show_total !== false; }
+    } catch (e) { items = []; }
     OFF.state.outbox.push({
       id: uid_(), action: 'quoteSave', table: 'Quotes', mode: 'create', localId: r.id, ts: new Date().toISOString(),
       payload: {
         id: 0, customer_name: r.customer_name, customer_phone: r.customer_phone, customer_addr: r.customer_addr,
         date: r.date, valid_days: r.valid_days,
         items: (Array.isArray(items) ? items : []).map(function (l) { return { name: l.name, qty: l.qty, price: l.price }; }),
-        discount_type: r.discount_type || 'none', discount_value: r.discount_value, tax_rate: r.tax_rate, note: r.note
+        discount_type: r.discount_type || 'none', discount_value: r.discount_value, tax_rate: r.tax_rate, note: r.note,
+        show_total: showTotal
       }
     });
   });
@@ -4228,7 +4242,7 @@ function newQuote() {
     id: 0, no: '', userName: '', customer: '', phone: '', addr: '', date: ymdNow(), validDays: 14,
     items: [blankQuoteItem()],
     discType: 'percent', discValue: 0, taxRate: Number(ST().tax_rate) || 0,
-    note: DEFAULT_QUOTE_NOTE, dirty: false
+    note: DEFAULT_QUOTE_NOTE, showTotal: true, dirty: false
   };
 }
 function quoteFromServer(d) {
@@ -4238,7 +4252,7 @@ function quoteFromServer(d) {
     date: d.date || ymdNow(), validDays: Number(d.valid_days) || 0,
     items: items.map(l => ({ name: l.name || '', qty: Number(l.qty) || 0, price: Number(l.price) || 0, pid: quoteProdId(l.name) })),
     discType: d.discount_type === 'amount' ? 'amount' : 'percent', discValue: Number(d.discount_value) || 0, taxRate: Number(d.tax_rate) || 0,
-    note: d.note || '', verifyCode: d.verify_code || '', dirty: false
+    note: d.note || '', verifyCode: d.verify_code || '', showTotal: d.show_total !== false, dirty: false
   };
 }
 /** Kode pengaman cap QR penawaran: hanya server yang bisa membuatnya, jadi tunggu sebentar sampai
@@ -4266,7 +4280,7 @@ async function saveQuote(silent) {
     date: q.date, valid_days: Number(q.validDays) || 0,
     items: items.map(l => ({ name: l.name.trim(), qty: Number(l.qty) || 0, price: Number(l.price) || 0 })),
     discount_type: (Number(q.discValue) || 0) > 0 ? q.discType : 'none', discount_value: Number(q.discValue) || 0,
-    tax_rate: Number(q.taxRate) || 0, note: q.note
+    tax_rate: Number(q.taxRate) || 0, note: q.note, show_total: q.showTotal !== false
   });
   q.id = d.id; q.no = d.quote_no; q.userName = d.user_name || ''; q.dirty = false;
   if (S.quote === q) { renderQuoteStatus(); }
@@ -4291,6 +4305,8 @@ function quoteHtml(q, items) {
       (t.disc > 0 ? '<div class="row"><span>Diskon' + (pct > 0 ? ' (' + nf2.format(pct) + '%)' : '') + '</span><span>-' + rpi(t.disc) + '</span></div>' : '') +
       (t.tax > 0 ? '<div class="row"><span>Pajak (' + nf2.format(Number(q.taxRate) || 0) + '%)</span><span>' + rpi(t.tax) + '</span></div>' : '') + tot;
   }
+  const withTotal = q.showTotal !== false;
+  const totBlock = withTotal ? '<div class="inv-tot">' + tot + '</div>' : '<p class="inv-pernote">Harga di atas dinyatakan per item dan tidak dijumlahkan.</p>';
   const noteLines = (q.note || '').split('\n').map(x => x.trim()).filter(Boolean);
   return '<div class="inv">' +
     '<div class="inv-head"><div><h1>PENAWARAN HARGA</h1><h2>' + esc(s.store_name) + '</h2>' +
@@ -4299,8 +4315,8 @@ function quoteHtml(q, items) {
     (logo ? '<img class="inv-logo" src="' + esc(logo) + '" alt="">' : '') + '</div><hr>' +
     '<div class="inv-mid"><div><b>Kepada Yth.</b><p>' + esc(q.customer || '-') + '</p>' + (q.addr ? '<p>' + esc(q.addr) + '</p>' : '') + (q.phone ? '<p>' + esc(q.phone) + '</p>' : '') + '</div>' +
     '<table class="kv">' + kv('No. Penawaran:', q.no) + kv('Tanggal:', dmy(q.date)) + kv('Berlaku hingga:', dmy(until)) + '</table></div>' +
-    '<table class="items"><thead><tr><th style="width:26px">#</th><th>Nama Barang/Jasa</th><th>Qty</th><th>Harga Satuan</th><th>Total</th></tr></thead><tbody>' + rows + '</tbody></table>' +
-    '<div class="inv-end"><div class="inv-tot">' + tot + '</div>' +
+    '<table class="items"><thead><tr><th style="width:26px">#</th><th>Nama Barang/Jasa</th><th>Qty</th><th>Harga Satuan</th><th>' + (withTotal ? 'Total' : 'Jumlah') + '</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+    '<div class="inv-end">' + totBlock +
     (noteLines.length ? '<div class="inv-note"><b>Catatan / Syarat &amp; Ketentuan:</b><ol>' + noteLines.map(l => '<li>' + esc(l.replace(/^\d+[.)]\s*/, '')) + '</li>').join('') + '</ol></div>' : '') +
     '<div class="inv-sign"><div>Hormat kami,</div>' + (stampHtml('q', q.no, q.verifyCode) || '<div class="sp"></div>') + '<div class="nm">' + esc(q.userName || S.user.full_name) + '</div></div></div>' +
     '<div class="inv-foot"><span>Dibuat dengan HDT POS</span><span>Berlaku hingga ' + dmy(until) + '</span></div></div>';
@@ -4459,23 +4475,39 @@ function viewPenawaran() {
     '<label class="field"><span>Berlaku selama (hari)</span><input id="qValid" type="text" inputmode="numeric" value="' + (q.validDays ? moneyTxt(q.validDays) : '') + '"></label></div>' +
     '<p class="muted" id="qValidTxt" style="margin:-6px 0 0"></p></div></div>' +
     '<div class="card" style="margin-bottom:14px"><div class="card-head"><h2>Daftar Barang / Jasa</h2><button type="button" class="btn btn-sm" data-act="quoteAddItem">+ Tambah item</button></div>' +
-    '<div class="tscroll"><table class="t" id="qItems"><thead><tr><th style="min-width:180px">Nama barang/jasa</th><th style="width:80px;min-width:72px">Qty</th><th style="width:130px;min-width:112px">Harga satuan</th><th class="num" style="width:130px;min-width:112px">Subtotal</th><th style="width:40px"></th></tr></thead><tbody></tbody></table></div>' +
+    '<div class="card-body" style="padding-bottom:0"><div class="seg" role="group" aria-label="Mode penawaran" style="margin-bottom:8px">' +
+    '<button type="button" data-act="quoteMode" data-mode="total" aria-pressed="true">Dengan jumlah total</button>' +
+    '<button type="button" data-act="quoteMode" data-mode="item" aria-pressed="false">Per item saja</button></div>' +
+    '<p class="muted" id="qModeTxt" style="margin:0 0 10px;font-size:13px"></p></div>' +
+    '<div class="tscroll"><table class="t" id="qItems"><thead><tr><th style="min-width:180px">Nama barang/jasa</th><th style="width:80px;min-width:72px">Qty</th><th style="width:130px;min-width:112px">Harga satuan</th><th class="num" id="qSubTh" style="width:130px;min-width:112px">Subtotal</th><th style="width:40px"></th></tr></thead><tbody></tbody></table></div>' +
     '<p class="muted" style="margin:0;padding:10px 16px 14px;font-size:13px">Barang/jasa dipilih dari data Produk. Harga satuan terisi otomatis dan masih bisa diubah khusus untuk penawaran ini.</p></div>' +
-    '<div class="card" style="margin-bottom:14px"><div class="card-head"><h2>Diskon &amp; Pajak</h2></div><div class="card-body">' +
+    '<div class="card" id="qDiscCard" style="margin-bottom:14px"><div class="card-head"><h2>Diskon &amp; Pajak</h2></div><div class="card-body">' +
     '<div class="grid2"><div class="field"><span>Diskon</span><div class="disc-ctl" style="margin-left:0"><select id="qDiscType" aria-label="Jenis diskon"><option value="percent">%</option><option value="amount">Rp</option></select>' +
     '<input id="qDiscVal" type="text" inputmode="numeric" class="money" placeholder="0"></div></div>' +
     '<label class="field"><span>Pajak / PPN (%)</span><input id="qTax" type="text" inputmode="decimal" value="' + esc(String(q.taxRate)) + '"></label></div></div></div>' +
     '<div class="card" style="margin-bottom:14px"><div class="card-head"><h2>Catatan / Syarat &amp; Ketentuan</h2></div><div class="card-body">' +
     '<textarea id="qNote" rows="5" maxlength="1000">' + esc(q.note) + '</textarea></div></div></div>' +
     '<div class="card"><div class="card-body">' +
-    '<div class="sum-row"><span>Subtotal</span><b id="qSub">Rp 0</b></div>' +
+    '<div id="qSumBox"><div class="sum-row"><span>Subtotal</span><b id="qSub">Rp 0</b></div>' +
     '<div class="sum-row" id="qRowDisc" hidden><span class="muted">Potongan diskon</span><span id="qDiscOut"></span></div>' +
     '<div class="sum-row" id="qRowTax" hidden><span class="muted" id="qTaxLbl"></span><span id="qTaxOut"></span></div>' +
-    '<div class="lcd"><span>TOTAL PENAWARAN</span><strong id="qTotal">Rp 0</strong></div>' +
+    '<div class="lcd"><span>TOTAL PENAWARAN</span><strong id="qTotal">Rp 0</strong></div></div>' +
     '<div style="display:flex;gap:8px;margin-top:6px"><button type="button" class="btn" style="flex:1;min-height:48px" data-act="quoteSave">Simpan</button>' +
     '<button type="button" class="btn btn-primary" style="flex:2;min-height:48px" data-act="quotePreview">Simpan &amp; Cetak</button></div>' +
     '</div></div></div>';
-  renderQuoteItems(); bindQuoteForm(); renderQuoteTotals();
+  renderQuoteItems(); bindQuoteForm(); renderQuoteTotals(); renderQuoteMode();
+}
+/** Mode "per item saja": sembunyikan diskon, pajak, dan total; kolom Subtotal jadi "Jumlah". */
+function renderQuoteMode() {
+  const withTotal = S.quote.showTotal !== false;
+  $$('[data-act="quoteMode"]').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.mode === 'total') === withTotal)));
+  const set = (id, fn) => { const el = $(id); if (el) { fn(el); } };
+  set('#qDiscCard', el => { el.hidden = !withTotal; });
+  set('#qSumBox', el => { el.hidden = !withTotal; });
+  set('#qSubTh', el => { el.textContent = withTotal ? 'Subtotal' : 'Jumlah'; });
+  set('#qModeTxt', el => { el.textContent = withTotal
+    ? 'Semua item dijumlahkan menjadi total penawaran, lengkap dengan diskon dan pajak.'
+    : 'Tiap item ditampilkan dengan harga satuan dan jumlahnya, tanpa total keseluruhan. Diskon dan pajak tidak dipakai.'; });
 }
 async function loadQuotes() {
   try { drawQuotes(await api('quoteList', { q: S.quoteQ })); }
@@ -4494,7 +4526,7 @@ function drawQuotes(r) {
         '<td class="hide-sm nowrap">' + dmy(x.date) + '</td>' +
         '<td>' + (x.customer_name ? esc(x.customer_name) : '<span class="muted">-</span>') + '</td>' +
         '<td class="hide-sm nowrap">' + dmy(x.valid_until) + ' <span class="badge ' + (expired ? 'danger">Kedaluwarsa' : 'ok">Berlaku') + '</span></td>' +
-        '<td class="num">' + rp(x.grand_total) + '</td>' +
+        '<td class="num">' + (x.show_total === false ? '<span class="badge">Per item</span>' : rp(x.grand_total)) + '</td>' +
         '<td class="nowrap num">' + (mine ? '<button type="button" class="btn btn-sm" data-act="quoteOpen" data-id="' + x.id + '">Buka</button> ' : '') +
         '<button type="button" class="btn btn-sm btn-primary" data-act="quotePrintSaved" data-id="' + x.id + '">Cetak</button>' +
         (mine ? ' <button type="button" class="btn btn-sm btn-ghost" data-act="quoteDel" data-id="' + x.id + '" data-no="' + esc(x.quote_no) + '" aria-label="Hapus ' + esc(x.quote_no) + '" title="Hapus">✕</button>' : '') + '</td></tr>';
@@ -4778,7 +4810,8 @@ async function showVerify(q) {
   if (!r || !r.ok) { if (r && r.code === 'NOTFOUND') { bad(); } else { retry('Server tidak merespons dengan benar'); } return; }
   const t = r.data;
   const row = (k, v) => v ? '<dt>' + k + '</dt><dd>' + esc(v) + '</dd>' : '';
-  const sum = (t.discount_amount > 0 || t.tax_amount > 0)
+  const noTotal = isQ && t.show_total === false;
+  const sum = (!noTotal && (t.discount_amount > 0 || t.tax_amount > 0))
     ? '<div class="verify-sum"><div><span>Subtotal</span><span>' + rp(t.subtotal) + '</span></div>' +
       (t.discount_amount > 0 ? '<div><span>Diskon</span><span>-' + rp(t.discount_amount) + '</span></div>' : '') +
       (t.tax_amount > 0 ? '<div><span>Pajak (' + nf2.format(t.tax_rate) + '%)</span><span>' + rp(t.tax_amount) + '</span></div>' : '') + '</div>' : '';
@@ -4790,7 +4823,7 @@ async function showVerify(q) {
     : row('No. invoice', t.invoice_no) + row('Tanggal', dmyhm(t.date)) + row('Pelanggan', t.customer) + row('Pembayaran', PAY[t.method] || t.method) + row('Kasir', t.cashier);
   card(t.store_name, head + '<dl>' + info + '</dl>' +
     '<div class="verify-items">' + t.items.map(i => '<div><span>' + esc(i.name) + '<small>' + int(i.qty) + ' × ' + int(i.price) + '</small></span><span>' + int(i.subtotal) + '</span></div>').join('') + '</div>' +
-    sum + '<div class="verify-total"><span>' + (isQ ? 'Total penawaran' : 'Total') + '</span><span>' + rp(t.grand_total) + '</span></div>' +
+    sum + (noTotal ? '<div class="verify-msg" style="padding:10px 0 0">Harga dinyatakan per item dan tidak dijumlahkan.</div>' : '<div class="verify-total"><span>' + (isQ ? 'Total penawaran' : 'Total') + '</span><span>' + rp(t.grand_total) + '</span></div>') +
     '<div class="verify-foot">' + (isQ ? 'Ini penawaran harga, bukan bukti pembayaran. ' : '') + 'Jika isi halaman ini berbeda dengan dokumen yang Anda pegang, hubungi toko' + (t.store_phone ? ' di ' + esc(t.store_phone) : '') + '.</div>', t.store_logo);
 }
 
@@ -5792,6 +5825,7 @@ Object.assign(ACT,{serviceNew(){serviceForm();},serviceEdit(t){run(t,async()=>se
 Object.assign(ACT, {
   quoteReset() { leaveQuoteOk().then(y => { if (y) { S.quote = newQuote(); S.quoteTab = 'form'; viewPenawaran(); } }); },
   quoteTab(t) { S.quoteTab = t.dataset.tab === 'list' ? 'list' : 'form'; viewPenawaran(); },
+  quoteMode(t) { S.quote.showTotal = t.dataset.mode !== 'item'; markQuoteDirty(); renderQuoteMode(); },
   quoteAddItem() { S.quote.items.push(blankQuoteItem()); markQuoteDirty(); renderQuoteItems(); renderQuoteTotals(); quotePicker(S.quote.items.length - 1); },
   quotePick(t) { quotePicker(Number(t.dataset.i)); },
   quoteDelItem(t) { const i = Number(t.dataset.i); S.quote.items.splice(i, 1); if (!S.quote.items.length) { S.quote.items.push(blankQuoteItem()); } markQuoteDirty(); renderQuoteItems(); renderQuoteTotals(); },
