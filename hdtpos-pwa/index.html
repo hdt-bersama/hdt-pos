@@ -5821,16 +5821,79 @@ function svcWaText(x,kind){
   if(kind==='siap') return 'Halo '+x.customer_name+',\n\nService *'+item+'* ('+x.service_no+') sudah *selesai dan siap diambil*.\n'+(tot?'\nTotal biaya: *'+rp(tot)+'*\n':'')+'\nSilakan datang ke '+name+(s.store_address?' ('+s.store_address.replace(/\s*\n\s*/g,', ')+')':'')+' dan bawa struk service ini.\n\nTerima kasih.';
   return '*'+name+'*\nTanda terima service\n\nNo: '+x.service_no+'\nTanggal: '+dmyhm(x.date_in)+'\nPelanggan: '+x.customer_name+'\nBarang: '+item+(x.completeness?'\nKelengkapan: '+x.completeness:'')+'\nKeluhan: '+x.problem+'\n'+(jl?'\nJasa:\n'+jl+'\n\nEstimasi biaya: *'+rp(tot)+'*\n':'')+'\nSimpan pesan ini dan bawa saat mengambil barang. Terima kasih.';
 }
+
+/** Gambar struk service (canvas, tanpa library, jalan offline). Mengembalikan Blob PNG. */
+function svcReceiptBlob(x){
+  const s=ST(), W=420, pad=22, sc=2, FONT='"Courier New",ui-monospace,monospace';
+  const name=s.store_name||'Hardware Technology', addr=(s.store_address||'').replace(/\s*\n\s*/g,', ');
+  const c=document.createElement('canvas'), g=c.getContext('2d');
+  const wrap=(txt,w,font)=>{ g.font=font; const out=[]; String(txt).split('\n').forEach(par=>{ let ln=''; par.split(' ').forEach(wd=>{ const tr=ln?ln+' '+wd:wd; if(g.measureText(tr).width>w&&ln){ out.push(ln); ln=wd; } else ln=tr; }); out.push(ln); }); return out; };
+  const rows=[]; // {t,f,a,b,l,r,gap}
+  const T=(txt,o)=>rows.push(Object.assign({k:'t',t:txt,f:'15px '+FONT,a:'left'},o||{}));
+  const LR=(l,r,o)=>rows.push(Object.assign({k:'lr',l:l,r:r,f:'15px '+FONT},o||{}));
+  const HR=()=>rows.push({k:'hr'});
+  const tot=jasaTotal(x), item=x.item_name+(x.item_color?' ('+x.item_color+')':'');
+  T(name.toUpperCase(),{f:'bold 20px '+FONT,a:'center'});
+  if(addr) T(addr,{f:'13px '+FONT,a:'center'});
+  HR(); T('TANDA TERIMA SERVICE',{f:'bold 16px '+FONT,a:'center'}); HR();
+  LR('No',x.service_no); LR('Tanggal',dmyhm(x.date_in)); LR('Pelanggan',x.customer_name); LR('HP',x.phone);
+  HR(); T('Barang: '+item); if(x.completeness) T('Kelengkapan: '+x.completeness); T('Keluhan: '+x.problem);
+  if((x.jasa||[]).length){
+    HR(); T('JASA',{f:'bold 15px '+FONT});
+    x.jasa.forEach(j=>{ T(j.name); LR((j.qty)+' x '+rp(j.price),rp(j.price*j.qty),{f:'14px '+FONT}); });
+    HR(); LR('ESTIMASI',rp(tot),{f:'bold 18px '+FONT});
+  }
+  if(x.invoice_no){ HR(); LR('Status','LUNAS',{f:'bold 16px '+FONT}); LR('Invoice',x.invoice_no); }
+  HR(); T('Simpan struk ini dan bawa saat mengambil barang. Terima kasih.',{f:'13px '+FONT,a:'center'});
+  // ukur tinggi
+  const inner=W-pad*2; let y=pad;
+  rows.forEach(r=>{
+    if(r.k==='hr'){ r.h=18; }
+    else if(r.k==='lr'){ r.h=24; }
+    else { r.lines=wrap(r.t,inner,r.f); r.h=r.lines.length*22+2; }
+    r.y=y; y+=r.h;
+  });
+  c.width=W*sc; c.height=(y+pad)*sc; g.scale(sc,sc);
+  g.fillStyle='#fff'; g.fillRect(0,0,W,y+pad); g.fillStyle='#15191a'; g.textBaseline='top';
+  rows.forEach(r=>{
+    if(r.k==='hr'){ g.save(); g.setLineDash([5,4]); g.strokeStyle='#15191a'; g.beginPath(); g.moveTo(pad,r.y+9); g.lineTo(W-pad,r.y+9); g.stroke(); g.restore(); }
+    else if(r.k==='lr'){ g.font=r.f; g.textAlign='left'; g.fillText(r.l,pad,r.y+3); g.textAlign='right'; g.fillText(String(r.r),W-pad,r.y+3); }
+    else { g.font=r.f; g.textAlign=r.a; const px=r.a==='center'?W/2:pad; r.lines.forEach((ln,i)=>g.fillText(ln,px,r.y+1+i*22)); }
+  });
+  return new Promise(res=>c.toBlob(res,'image/png'));
+}
+/** Kirim gambar struk: lewat menu Bagikan bila ada (WhatsApp muncul sebagai pilihan), kalau tidak simpan gambar lalu buka chat WhatsApp. */
+async function sendSvcReceiptImage(x,blob,num,text){
+  const file=new File([blob],'struk-'+x.service_no+'.png',{type:'image/png'});
+  if(navigator.canShare && navigator.canShare({files:[file]})){
+    try { await navigator.share({files:[file],text:text}); return 'share'; }
+    catch(e){ if(e&&e.name==='AbortError') return 'cancel'; }
+  }
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=file.name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+  window.open('https://wa.me/'+num,'_blank','noopener');
+  return 'download';
+}
 function openSvcWa(x,kind){
   const num=waNum(x.phone);
   if(num.length<9){ toast('Nomor HP pelanggan tidak valid untuk WhatsApp.','err'); return; }
   const m=openModal({title:kind==='siap'?'Pemberitahuan siap diambil':'Kirim struk service via WhatsApp',size:'wide',
-    body:'<p class="muted" style="margin:0 0 10px">Ke: <b>'+esc(x.customer_name)+'</b> · '+esc(x.phone)+'</p><label class="service-field"><span class="sf-label">Pesan (boleh diedit sebelum dikirim)</span><textarea id="waMsg" rows="13">'+esc(svcWaText(x,kind))+'</textarea></label><div class="service-note" style="margin-top:10px">ⓘ <span>Tombol di bawah membuka WhatsApp dengan pesan yang sudah terisi. Kirim dari sana.</span></div>',
-    foot:'<button class="btn" data-close2>Nanti saja</button><a class="btn btn-primary" id="waGo" target="_blank" rel="noopener">Buka WhatsApp</a>'});
+    body:'<p class="muted" style="margin:0 0 10px">Ke: <b>'+esc(x.customer_name)+'</b> · '+esc(x.phone)+'</p><label class="service-field"><span class="sf-label">Pesan (boleh diedit sebelum dikirim)</span><textarea id="waMsg" rows="13">'+esc(svcWaText(x,kind))+'</textarea></label><div class="service-note" style="margin-top:10px">ⓘ <span>Tombol di bawah membuka WhatsApp dengan pesan yang sudah terisi. Kirim dari sana.</span></div>'+(kind==='struk'?'<div class="service-field" style="margin-top:12px"><span class="sf-label">Struk sebagai gambar</span><img id="waImg" alt="Gambar struk service" style="max-width:100%;max-height:260px;border:1px solid var(--line);border-radius:10px;background:#fff;display:none"></div>':''),
+    foot:'<button class="btn" data-close2>Nanti saja</button>'+(kind==='struk'?'<button class="btn" id="waImgBtn">Kirim sebagai gambar</button>':'')+'<a class="btn btn-primary" id="waGo" target="_blank" rel="noopener">Buka WhatsApp (teks)</a>'});
   const ta=m.$('#waMsg'), go=m.$('#waGo'), upd=()=>{ go.href='https://wa.me/'+num+'?text='+encodeURIComponent(ta.value); };
   ta.addEventListener('input',upd); upd();
   m.$('[data-close2]').onclick=()=>m.close();
   go.addEventListener('click',()=>setTimeout(()=>m.close(),300));
+  if(kind==='struk'){
+    let blob=null; const img=m.$('#waImg');
+    svcReceiptBlob(x).then(b=>{ blob=b; img.src=URL.createObjectURL(b); img.style.display='block'; });
+    m.$('#waImgBtn').onclick=e=>run(e.currentTarget,async()=>{
+      if(!blob) blob=await svcReceiptBlob(x);
+      const r=await sendSvcReceiptImage(x,blob,num,'Struk service '+x.service_no);
+      if(r==='share'){ toast('Pilih WhatsApp, lalu kontak '+x.customer_name+'.','ok'); m.close(); }
+      else if(r==='download'){ toast('Gambar tersimpan di perangkat. Lampirkan di chat WhatsApp yang terbuka.','ok'); m.close(); }
+    });
+  }
 }
 async function servicePay(x){
   if(x.invoice_no){ toast('Service ini sudah dibayar (invoice '+x.invoice_no+').','err'); return; }
