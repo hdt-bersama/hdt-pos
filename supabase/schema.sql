@@ -150,7 +150,11 @@ create table if not exists services (
   received_by       bigint references users(id) on delete set null,
   received_by_name  text,
   picked_up_at      text,
-  note              text
+  note              text,
+  customer_id       bigint,   -- pelanggan di tabel customers (dicatat otomatis dari nomor HP)
+  jasa              text,     -- daftar jasa yang dipilih (teks JSON), dipakai mengisi keranjang kasir
+  invoice_no        text,     -- nomor invoice kasir setelah service dibayar
+  paid_at           text
 );
 create index if not exists idx_services_status on services(status);
 create index if not exists idx_services_date on services(date_in);

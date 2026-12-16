@@ -23,7 +23,7 @@ var SCHEMA = {
   Evaluations: [['id','n'],['user_id','n'],['from','s'],['to','s'],['rating','n'],['bonus','n'],['note','s'],['updated_at','s'],['updated_by','s']],
   StockLog: [['id','n'],['date','s'],['product_id','n'],['name','s'],['user_name','s'],['type','s'],['change','n'],['before','n'],['after','n'],['note','s']],
   Settings: [['key','s'],['value','s']],
-  Services: [['id','n'],['service_no','s'],['date_in','s'],['date_out','s'],['customer_name','s'],['phone','s'],['item_name','s'],['item_color','s'],['completeness','s'],['problem','s'],['status','s'],['received_by','n'],['received_by_name','s'],['picked_up_at','s'],['note','s']],
+  Services: [['id','n'],['service_no','s'],['date_in','s'],['date_out','s'],['customer_name','s'],['phone','s'],['item_name','s'],['item_color','s'],['completeness','s'],['problem','s'],['status','s'],['received_by','n'],['received_by_name','s'],['picked_up_at','s'],['note','s'],['customer_id','n'],['jasa','s'],['invoice_no','s'],['paid_at','s']],
   // Penawaran harga. Daftar barang/jasa disimpan sebagai teks JSON di kolom "items"
   // (satu baris per penawaran) supaya simpan/sinkron offline cukup satu baris saja.
   Quotes: [['id','n'],['quote_no','s'],['date','s'],['valid_days','n'],['valid_until','s'],['customer_name','s'],['customer_phone','s'],['customer_addr','s'],['items','s'],['subtotal','n'],['discount_type','s'],['discount_value','n'],['discount_amount','n'],['tax_rate','n'],['tax_amount','n'],['grand_total','n'],['note','s'],['user_id','n'],['user_name','s'],['created_at','s'],['updated_at','s']]
@@ -257,6 +257,14 @@ function createBackend_(P) {
     var method = String(p.payment_method || '');
     if (METHODS.indexOf(method) < 0) { fail('Metode pembayaran tidak valid.'); }
     var note = str(p.note, 200, 'Catatan', false);
+    // Pembayaran dari menu Service: tandai service lunas setelah transaksi tersimpan.
+    var svcRow = null;
+    if (p.service_id) {
+      var sid = refId(p.service_id, 'Service');
+      svcRow = db.all('Services').filter(function (x) { return x.id === sid; })[0];
+      if (!svcRow) { fail('Data service tidak ditemukan.'); }
+      if (svcRow.invoice_no) { fail('Service ini sudah dibayar (' + svcRow.invoice_no + ').'); }
+    }
 
     var settings = loadSettings();
     var products = db.all('Products');
@@ -303,6 +311,7 @@ function createBackend_(P) {
       if (l.pr.track_stock) { db.update('Products', l.pr.id, { stock: l.pr.stock - l.qty }); }
     });
     db.kvWrite({ inv_year: yy, inv_next: String(seq + 1) }, []);
+    if (svcRow) { db.update('Services', svcRow.id, { invoice_no: no, paid_at: tx.date, status: 'diambil', picked_up_at: svcRow.picked_up_at || tx.date }); }
     return txPayload(tx, saved);
   } };
 
@@ -360,7 +369,7 @@ function createBackend_(P) {
   } };
 
   /* ----- service / reparasi ----- */
-  function pubService(x) { return { id:x.id, service_no:x.service_no, date_in:x.date_in, date_out:x.date_out, customer_name:x.customer_name, phone:x.phone, item_name:x.item_name, item_color:x.item_color, completeness:x.completeness, problem:x.problem, status:x.status, received_by:x.received_by, received_by_name:x.received_by_name, picked_up_at:x.picked_up_at, note:x.note }; }
+  function pubService(x) { return { id:x.id, service_no:x.service_no, date_in:x.date_in, date_out:x.date_out, customer_name:x.customer_name, phone:x.phone, item_name:x.item_name, item_color:x.item_color, completeness:x.completeness, problem:x.problem, status:x.status, received_by:x.received_by, received_by_name:x.received_by_name, picked_up_at:x.picked_up_at, note:x.note, customer_id:x.customer_id||0, jasa:serviceJasa(x), invoice_no:x.invoice_no||'', paid_at:x.paid_at||'' }; }
   A.serviceList = { roles: ['admin','kasir'], run: function (p, user) {
     var q = String(p.q || '').toLowerCase().trim(), status = String(p.status || 'all');
     var rows = db.all('Services').filter(function(x){
@@ -370,6 +379,16 @@ function createBackend_(P) {
     }).sort(function(a,b){ return b.id-a.id; });
     return { rows: rows.slice(0,500).map(pubService) };
   } };
+  /* Nomor HP dibandingkan dalam bentuk angka saja, awalan 62 dan 0 dianggap sama. */
+  function phoneKey_(s) { var d = String(s || '').replace(/\D/g, ''); if (d.indexOf('62') === 0) { d = '0' + d.slice(2); } return d; }
+  function serviceJasa(x) { var a = []; try { a = JSON.parse(x.jasa || '[]'); } catch (e) { a = []; } return Array.isArray(a) ? a : []; }
+  /* Pelanggan service dicatat ke tabel Pelanggan (dicocokkan lewat nomor HP). Mengembalikan id pelanggan. */
+  function ensureServiceCustomer(name, phone) {
+    var key = phoneKey_(phone), c = null;
+    if (key) { c = db.all('Customers').filter(function (x) { return phoneKey_(x.phone) === key; })[0]; }
+    if (!c) { c = db.insert('Customers', { name: name, phone: phone, email: '', address: '', created_at: fmtDateTime_(P.now()) }); }
+    return c.id;
+  }
   A.serviceSave = { roles: ['admin','kasir'], write: true, run: function(p,user) {
     var id = p.id ? int(p.id,'Service',1,1e12) : 0;
     var statuses = ['proses','tersedia','diambil'];
@@ -377,9 +396,24 @@ function createBackend_(P) {
     if (statuses.indexOf(status)<0) fail('Status service tidak valid.');
     var o = { customer_name:str(p.customer_name,100,'Nama pelanggan',true), phone:str(p.phone,30,'Nomor HP',true), item_name:str(p.item_name,150,'Nama barang',true), item_color:str(p.item_color,80,'Warna',false), completeness:str(p.completeness,300,'Kelengkapan',false), problem:str(p.problem,1000,'Masalah',true), status:status, note:str(p.note,300,'Catatan',false) };
     var now=fmtDateTime_(P.now());
-    if (id) { var old=db.all('Services').filter(function(x){return x.id===id;})[0]; if(!old) fail('Data service tidak ditemukan.'); if(status==='diambil' && old.status!=='diambil') o.picked_up_at=now; return pubService(db.update('Services',id,o)); }
+    var old = null;
+    if (id) { old=db.all('Services').filter(function(x){return x.id===id;})[0]; if(!old) fail('Data service tidak ditemukan.'); }
+    // Jasa yang dipilih (dipakai untuk mengisi keranjang kasir). Service yang sudah dibayar tidak bisa diubah jasanya.
+    if (p.jasa !== undefined && !(old && old.invoice_no)) {
+      var rawJ = Array.isArray(p.jasa) ? p.jasa : [];
+      if (rawJ.length > 30) fail('Terlalu banyak jasa dalam satu service (maksimal 30).');
+      var prods = db.all('Products'), jasa = [];
+      rawJ.forEach(function(j){
+        var pid = refId(j && j.product_id, 'Jasa'), pr = prods.filter(function(x){return x.id===pid;})[0];
+        if (!pr || pr.type !== 'jasa') fail('Jasa tidak ditemukan. Muat ulang halaman lalu coba lagi.');
+        jasa.push({ product_id: pr.id, name: pr.name, price: pr.price, qty: int((j && j.qty) || 1,'Jumlah',1,999) });
+      });
+      o.jasa = JSON.stringify(jasa);
+    }
+    o.customer_id = ensureServiceCustomer(o.customer_name, o.phone);
+    if (old) { if(status==='diambil' && old.status!=='diambil') o.picked_up_at=now; return pubService(db.update('Services',id,o)); }
     var yy=currentYY(), seq=Number(db.kv().service_next||1), no=yy+'-SRV-'+pad_(seq,6);
-    o.service_no=no; o.date_in=now; o.date_out=''; o.received_by=user.id; o.received_by_name=user.full_name; o.picked_up_at='';
+    o.service_no=no; o.date_in=now; o.date_out=''; o.received_by=user.id; o.received_by_name=user.full_name; o.picked_up_at=''; o.invoice_no=''; o.paid_at='';
     var res=db.insert('Services',o); db.kvWrite({service_next:String(seq+1)},[]); return pubService(res);
   } };
   A.serviceGet = { roles: ['admin','kasir'], run: function(p){ var x=db.all('Services').filter(function(a){return a.id===int(p.id,'Service',1,1e12);})[0]; if(!x) fail('Data service tidak ditemukan.'); return pubService(x); } };
