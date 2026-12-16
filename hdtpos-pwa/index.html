@@ -182,6 +182,17 @@ input[type=checkbox]{ width:18px; height:18px; accent-color:var(--brand); vertic
 .service-paper-option input{margin-top:3px;accent-color:var(--brand)}
 .service-paper-option b{display:block}
 .service-paper-option small{display:block;color:var(--muted);margin-top:2px}
+.svc-jasa-list{display:grid;gap:8px}
+.svc-jasa-row{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;cursor:pointer;background:var(--surface)}
+.svc-jasa-row:has(input[type=checkbox]:checked){border-color:var(--brand);background:var(--brand-soft)}
+.svc-jasa-row .nm{flex:1;min-width:0}
+.svc-jasa-row .pr{font-variant-numeric:tabular-nums;color:var(--muted);white-space:nowrap}
+.svc-jasa-row input[type=number]{width:64px;padding:6px 8px;border-radius:8px;text-align:center}
+.svc-jasa-sum{display:flex;justify-content:space-between;font-weight:700;padding-top:6px}
+.svc-hint{font-size:12px;min-height:16px;color:var(--ok)}
+.svc-hint.new{color:var(--brand)}
+.svc-chip{margin:0 0 8px;font-size:12.5px}
+.svc-acts{display:flex;flex-wrap:wrap;gap:6px}
 @media(max-width:760px){.service-form-grid,.service-preview{grid-template-columns:1fr}.service-field.full{grid-column:auto}.service-status-grid{grid-template-columns:1fr}}
 
 /* ---------- tabel ---------- */
@@ -2101,7 +2112,7 @@ var SCHEMA = {
   Evaluations: [['id','n'],['user_id','n'],['from','s'],['to','s'],['rating','n'],['bonus','n'],['note','s'],['updated_at','s'],['updated_by','s']],
   StockLog: [['id','n'],['date','s'],['product_id','n'],['name','s'],['user_name','s'],['type','s'],['change','n'],['before','n'],['after','n'],['note','s']],
   Settings: [['key','s'],['value','s']],
-  Services: [['id','n'],['service_no','s'],['date_in','s'],['date_out','s'],['customer_name','s'],['phone','s'],['item_name','s'],['item_color','s'],['completeness','s'],['problem','s'],['status','s'],['received_by','n'],['received_by_name','s'],['picked_up_at','s'],['note','s']],
+  Services: [['id','n'],['service_no','s'],['date_in','s'],['date_out','s'],['customer_name','s'],['phone','s'],['item_name','s'],['item_color','s'],['completeness','s'],['problem','s'],['status','s'],['received_by','n'],['received_by_name','s'],['picked_up_at','s'],['note','s'],['customer_id','n'],['jasa','s'],['invoice_no','s'],['paid_at','s']],
   // Penawaran harga. Daftar barang/jasa disimpan sebagai teks JSON di kolom "items"
   // (satu baris per penawaran) supaya simpan/sinkron offline cukup satu baris saja.
   Quotes: [['id','n'],['quote_no','s'],['date','s'],['valid_days','n'],['valid_until','s'],['customer_name','s'],['customer_phone','s'],['customer_addr','s'],['items','s'],['subtotal','n'],['discount_type','s'],['discount_value','n'],['discount_amount','n'],['tax_rate','n'],['tax_amount','n'],['grand_total','n'],['note','s'],['user_id','n'],['user_name','s'],['created_at','s'],['updated_at','s']]
@@ -2336,6 +2347,14 @@ function createBackend_(P) {
     var method = String(p.payment_method || '');
     if (METHODS.indexOf(method) < 0) { fail('Metode pembayaran tidak valid.'); }
     var note = str(p.note, 200, 'Catatan', false);
+    // Pembayaran dari menu Service: tandai service lunas setelah transaksi tersimpan.
+    var svcRow = null;
+    if (p.service_id) {
+      var sid = refId(p.service_id, 'Service');
+      svcRow = db.all('Services').filter(function (x) { return x.id === sid; })[0];
+      if (!svcRow) { fail('Data service tidak ditemukan.'); }
+      if (svcRow.invoice_no) { fail('Service ini sudah dibayar (' + svcRow.invoice_no + ').'); }
+    }
 
     var settings = loadSettings();
     var products = db.all('Products');
@@ -2382,6 +2401,7 @@ function createBackend_(P) {
       if (l.pr.track_stock) { db.update('Products', l.pr.id, { stock: l.pr.stock - l.qty }); }
     });
     db.kvWrite({ inv_year: yy, inv_next: String(seq + 1) }, []);
+    if (svcRow) { db.update('Services', svcRow.id, { invoice_no: no, paid_at: tx.date, status: 'diambil', picked_up_at: svcRow.picked_up_at || tx.date }); }
     return txPayload(tx, saved);
   } };
 
@@ -2441,7 +2461,7 @@ function createBackend_(P) {
   } };
 
   /* ----- service / reparasi ----- */
-  function pubService(x) { return { id:x.id, service_no:x.service_no, date_in:x.date_in, date_out:x.date_out, customer_name:x.customer_name, phone:x.phone, item_name:x.item_name, item_color:x.item_color, completeness:x.completeness, problem:x.problem, status:x.status, received_by:x.received_by, received_by_name:x.received_by_name, picked_up_at:x.picked_up_at, note:x.note }; }
+  function pubService(x) { return { id:x.id, service_no:x.service_no, date_in:x.date_in, date_out:x.date_out, customer_name:x.customer_name, phone:x.phone, item_name:x.item_name, item_color:x.item_color, completeness:x.completeness, problem:x.problem, status:x.status, received_by:x.received_by, received_by_name:x.received_by_name, picked_up_at:x.picked_up_at, note:x.note, customer_id:x.customer_id||0, jasa:serviceJasa(x), invoice_no:x.invoice_no||'', paid_at:x.paid_at||'' }; }
   A.serviceList = { roles: ['admin','kasir'], run: function (p, user) {
     var q = String(p.q || '').toLowerCase().trim(), status = String(p.status || 'all');
     var rows = db.all('Services').filter(function(x){
@@ -2451,6 +2471,16 @@ function createBackend_(P) {
     }).sort(function(a,b){ return b.id-a.id; });
     return { rows: rows.slice(0,500).map(pubService) };
   } };
+  /* Nomor HP dibandingkan dalam bentuk angka saja, awalan 62 dan 0 dianggap sama. */
+  function phoneKey_(s) { var d = String(s || '').replace(/\D/g, ''); if (d.indexOf('62') === 0) { d = '0' + d.slice(2); } return d; }
+  function serviceJasa(x) { var a = []; try { a = JSON.parse(x.jasa || '[]'); } catch (e) { a = []; } return Array.isArray(a) ? a : []; }
+  /* Pelanggan service dicatat ke tabel Pelanggan (dicocokkan lewat nomor HP). Mengembalikan id pelanggan. */
+  function ensureServiceCustomer(name, phone) {
+    var key = phoneKey_(phone), c = null;
+    if (key) { c = db.all('Customers').filter(function (x) { return phoneKey_(x.phone) === key; })[0]; }
+    if (!c) { c = db.insert('Customers', { name: name, phone: phone, email: '', address: '', created_at: fmtDateTime_(P.now()) }); }
+    return c.id;
+  }
   A.serviceSave = { roles: ['admin','kasir'], write: true, run: function(p,user) {
     var id = p.id ? int(p.id,'Service',1,1e12) : 0;
     var statuses = ['proses','tersedia','diambil'];
@@ -2458,9 +2488,24 @@ function createBackend_(P) {
     if (statuses.indexOf(status)<0) fail('Status service tidak valid.');
     var o = { customer_name:str(p.customer_name,100,'Nama pelanggan',true), phone:str(p.phone,30,'Nomor HP',true), item_name:str(p.item_name,150,'Nama barang',true), item_color:str(p.item_color,80,'Warna',false), completeness:str(p.completeness,300,'Kelengkapan',false), problem:str(p.problem,1000,'Masalah',true), status:status, note:str(p.note,300,'Catatan',false) };
     var now=fmtDateTime_(P.now());
-    if (id) { var old=db.all('Services').filter(function(x){return x.id===id;})[0]; if(!old) fail('Data service tidak ditemukan.'); if(status==='diambil' && old.status!=='diambil') o.picked_up_at=now; return pubService(db.update('Services',id,o)); }
+    var old = null;
+    if (id) { old=db.all('Services').filter(function(x){return x.id===id;})[0]; if(!old) fail('Data service tidak ditemukan.'); }
+    // Jasa yang dipilih (dipakai untuk mengisi keranjang kasir). Service yang sudah dibayar tidak bisa diubah jasanya.
+    if (p.jasa !== undefined && !(old && old.invoice_no)) {
+      var rawJ = Array.isArray(p.jasa) ? p.jasa : [];
+      if (rawJ.length > 30) fail('Terlalu banyak jasa dalam satu service (maksimal 30).');
+      var prods = db.all('Products'), jasa = [];
+      rawJ.forEach(function(j){
+        var pid = refId(j && j.product_id, 'Jasa'), pr = prods.filter(function(x){return x.id===pid;})[0];
+        if (!pr || pr.type !== 'jasa') fail('Jasa tidak ditemukan. Muat ulang halaman lalu coba lagi.');
+        jasa.push({ product_id: pr.id, name: pr.name, price: pr.price, qty: int((j && j.qty) || 1,'Jumlah',1,999) });
+      });
+      o.jasa = JSON.stringify(jasa);
+    }
+    o.customer_id = ensureServiceCustomer(o.customer_name, o.phone);
+    if (old) { if(status==='diambil' && old.status!=='diambil') o.picked_up_at=now; return pubService(db.update('Services',id,o)); }
     var yy=currentYY(), seq=Number(db.kv().service_next||1), no=yy+'-SRV-'+pad_(seq,6);
-    o.service_no=no; o.date_in=now; o.date_out=''; o.received_by=user.id; o.received_by_name=user.full_name; o.picked_up_at='';
+    o.service_no=no; o.date_in=now; o.date_out=''; o.received_by=user.id; o.received_by_name=user.full_name; o.picked_up_at=''; o.invoice_no=''; o.paid_at='';
     var res=db.insert('Services',o); db.kvWrite({service_next:String(seq+1)},[]); return pubService(res);
   } };
   A.serviceGet = { roles: ['admin','kasir'], run: function(p){ var x=db.all('Services').filter(function(a){return a.id===int(p.id,'Service',1,1e12);})[0]; if(!x) fail('Data service tidak ditemukan.'); return pubService(x); } };
@@ -3202,7 +3247,7 @@ var DELETE_ACTIONS = { productDelete: 1, customerDelete: 1, userDelete: 1, quote
 var FK_RULES = {
   quoteSave: [{ table: 'Quotes', kind: 'scalar', field: 'id' }],
   quoteDelete: [{ table: 'Quotes', kind: 'array', field: 'ids' }],
-  checkout: [{ table: 'Customers', kind: 'scalar', field: 'customer_id' }, { table: 'Products', kind: 'arrayField', field: 'items', sub: 'product_id' }],
+  checkout: [{ table: 'Customers', kind: 'scalar', field: 'customer_id' }, { table: 'Services', kind: 'scalar', field: 'service_id' }, { table: 'Products', kind: 'arrayField', field: 'items', sub: 'product_id' }],
   productStock: [{ table: 'Products', kind: 'scalar', field: 'id' }],
   productDelete: [{ table: 'Products', kind: 'array', field: 'ids' }],
   customerDelete: [{ table: 'Customers', kind: 'array', field: 'ids' }],
@@ -3545,7 +3590,7 @@ const store = {
 /* ---------- state ---------- */
 const S = {
   token: null, user: null, settings: {}, products: [], categories: [], customers: [], defaultPw: false,
-  view: 'kasir', cart: [], customerId: 0, discType: 'percent', discValue: 0, cat: 'all', q: '', pane: 'catalog',
+  view: 'kasir', cart: [], customerId: 0, serviceId: 0, serviceNo: '', discType: 'percent', discValue: 0, cat: 'all', q: '', pane: 'catalog',
   paper: Number(store.get('hdt_paper')) === 58 ? 58 : 80,
   sel: { products: new Set(), customers: new Set(), users: new Set() }
 };
@@ -4640,7 +4685,7 @@ function authLost(msg) { if (authBusy || $('#login').hidden === false) { return;
 async function enter() {
   const b = await api('bootstrap');
   S.user = b.user; S.settings = b.settings; await warmLogo(); S.products = b.products; S.categories = b.categories; S.customers = b.customers;
-  S.cart = []; S.customerId = 0; S.discValue = 0; S.cat = 'all'; S.q = ''; S.qrisImg = null;
+  S.cart = []; S.customerId = 0; S.serviceId = 0; S.serviceNo = ''; S.discValue = 0; S.cat = 'all'; S.q = ''; S.qrisImg = null;
   Object.keys(S.sel).forEach(k => S.sel[k].clear());
   renderShell(); go(S.user.role === 'admin' ? 'dashboard' : 'kasir');
   if (navigator.onLine) { flushOutbox().then(() => { updateSyncBadge(); onOfflineDataChanged(); }).catch(() => {}); }
@@ -4868,6 +4913,7 @@ function viewKasir() {
       '<div class="cart-head"><h2>Keranjang <span class="pill" id="cartCount">0</span></h2>' +
       '<button type="button" class="cust-btn" id="custBtn" data-act="pickCustomer" title="Pilih pelanggan terdaftar"></button>' +
       '<button type="button" class="btn btn-sm btn-ghost" data-act="clearCart" id="clearBtn">Kosongkan</button></div>' +
+      '<div class="service-note svc-chip" id="svcChip" hidden></div>' +
       '<div class="cart-scroll" id="cartList"></div>' +
       '<div class="summary">' +
         '<div class="sum-row"><span>Subtotal</span><b id="sSub">Rp 0</b></div>' +
@@ -4949,6 +4995,7 @@ function setQty(i, q, fromInput) {
 function renderCart() {
   const list = $('#cartList'); if (!list) { return; }
   const count = S.cart.reduce((a, l) => a + l.qty, 0);
+  const chip = $('#svcChip'); if (chip) { chip.hidden = !S.serviceId; chip.innerHTML = S.serviceId ? 'ⓘ <span>Pembayaran service <b>' + esc(S.serviceNo) + '</b>. Setelah dibayar, service ditandai lunas dan sudah diambil.</span>' : ''; }
   $('#cartCount').textContent = int(count);
   $('#paneCart').textContent = 'Keranjang' + (S.cart.length ? ' · ' + rp(calcCart().grand) : '');
   $('#clearBtn').hidden = !S.cart.length;
@@ -5045,11 +5092,11 @@ function openPay() {
     if (btn.disabled) { return; } btn.disabled = true; btn.textContent = 'Memproses…';
     try {
       const tx = await api('checkout', {
-        items: S.cart.map(l => ({ product_id: l.product_id, qty: l.qty })), customer_id: S.customerId || 0,
+        items: S.cart.map(l => ({ product_id: l.product_id, qty: l.qty })), customer_id: S.customerId || 0, service_id: S.serviceId || 0,
         discount_type: S.discValue > 0 ? S.discType : 'none', discount_value: S.discValue, payment_method: method, amount_paid: amount, note: m.$('#note').value
       });
       tx.items.forEach(i => { const p = S.products.find(x => x.id === i.product_id); if (p && p.track_stock) { p.stock = Math.max(0, p.stock - i.qty); } });
-      S.cart = []; S.customerId = 0; S.discValue = 0; S.discType = 'percent'; $('#dVal').value = ''; $('#dType').value = 'percent';
+      S.cart = []; S.customerId = 0; S.serviceId = 0; S.serviceNo = ''; S.discValue = 0; S.discType = 'percent'; $('#dVal').value = ''; $('#dType').value = 'percent';
       m.close(); renderCatalog(); renderCart(); showDone(tx);
     } catch (e) {
       if (e.code === 'AUTH') { return; }
@@ -5101,7 +5148,7 @@ Object.assign(ACT, {
   inc(t) { const i = Number(t.dataset.i); setQty(i, S.cart[i].qty + 1); },
   dec(t) { const i = Number(t.dataset.i); setQty(i, S.cart[i].qty - 1); },
   rm(t) { S.cart.splice(Number(t.dataset.i), 1); renderCart(); },
-  clearCart() { if (S.cart.length) { confirmBox({ title: 'Kosongkan keranjang?', message: 'Semua item di keranjang akan dihapus.', ok: 'Kosongkan', danger: true }).then(y => { if (y) { S.cart = []; renderCart(); } }); } },
+  clearCart() { if (S.cart.length) { confirmBox({ title: 'Kosongkan keranjang?', message: 'Semua item di keranjang akan dihapus.', ok: 'Kosongkan', danger: true }).then(y => { if (y) { S.cart = []; S.serviceId = 0; S.serviceNo = ''; renderCart(); } }); } },
   cat(t) { S.cat = t.dataset.cat; renderCatalog(); },
   pane(t) { S.pane = t.dataset.pane; $('#kasir').dataset.pane = S.pane; },
   pickCustomer: pickCustomer, pay: openPay
@@ -5705,7 +5752,7 @@ Object.assign(ACT, {
 /* ---------- service ---------- */
 async function viewService(){
   $('#view').innerHTML='<div class="page">'+pageHead('Service','Penerimaan barang service dan rekapan status.','<button class="btn btn-primary" data-act="serviceNew">+ Service Baru</button>')+'<div class="toolbar"><input id="svq" type="search" placeholder="Cari nomor, pelanggan, HP, barang..."><select id="svst"><option value="all">Semua status</option><option value="proses">Masih proses</option><option value="tersedia">Masih di tempat</option><option value="diambil">Sudah diambil</option></select></div><div id="svbody"><div class="empty">Memuat data...</div></div></div>';
-  const load=async()=>{ const d=await api('serviceList',{q:$('#svq').value,status:$('#svst').value}); const rows=d.rows||[]; $('#svbody').innerHTML=rows.length?'<div class="tscroll"><table class="t"><thead><tr><th>No Service</th><th>Pelanggan</th><th>Barang</th><th class="hide-sm">Masuk</th><th>Status</th><th>Aksi</th></tr></thead><tbody>'+rows.map(x=>'<tr><td><b>'+esc(x.service_no)+'</b><small>'+esc(x.phone)+'</small></td><td>'+esc(x.customer_name)+'</td><td>'+esc(x.item_name)+(x.item_color?' · '+esc(x.item_color):'')+'<small>'+esc(x.problem)+'</small></td><td class="hide-sm">'+esc(x.date_in)+'</td><td><span class="badge '+(x.status==='diambil'?'ok':x.status==='tersedia'?'brand':'warn')+'">'+({proses:'Masih proses',tersedia:'Masih di tempat',diambil:'Sudah diambil'}[x.status]||x.status)+'</span></td><td><button class="btn btn-sm" data-act="serviceEdit" data-id="'+x.id+'">Detail</button> <button class="btn btn-sm" data-act="servicePrint" data-id="'+x.id+'">Cetak</button></td></tr>').join('')+'</tbody></table></div>':'<div class="empty"><strong>Belum ada data service</strong>Silakan tambah service baru.</div>'; };
+  const load=async()=>{ const d=await api('serviceList',{q:$('#svq').value,status:$('#svst').value}); const rows=d.rows||[]; $('#svbody').innerHTML=rows.length?'<div class="tscroll"><table class="t"><thead><tr><th>No Service</th><th>Pelanggan</th><th>Barang</th><th class="hide-sm">Masuk</th><th>Status</th><th>Aksi</th></tr></thead><tbody>'+rows.map(x=>'<tr><td><b>'+esc(x.service_no)+'</b><small>'+esc(x.phone)+'</small></td><td>'+esc(x.customer_name)+'</td><td>'+esc(x.item_name)+(x.item_color?' · '+esc(x.item_color):'')+'<small>'+esc(x.problem)+'</small></td><td class="hide-sm">'+esc(x.date_in)+'</td><td><span class="badge '+(x.status==='diambil'?'ok':x.status==='tersedia'?'brand':'warn')+'">'+({proses:'Masih proses',tersedia:'Masih di tempat',diambil:'Sudah diambil'}[x.status]||x.status)+'</span>'+(x.invoice_no?' <span class="badge ok" title="Invoice '+esc(x.invoice_no)+'">Lunas</span>':'')+'</td><td><div class="svc-acts"><button class="btn btn-sm" data-act="serviceEdit" data-id="'+x.id+'">Detail</button><button class="btn btn-sm" data-act="servicePrint" data-id="'+x.id+'">Cetak</button><button class="btn btn-sm" data-act="serviceWa" data-kind="struk" data-id="'+x.id+'" title="Kirim struk service lewat WhatsApp">WA Struk</button>'+(x.status==='tersedia'?'<button class="btn btn-sm" data-act="serviceWa" data-kind="siap" data-id="'+x.id+'" title="Beritahu pelanggan service sudah selesai">WA Siap Diambil</button>':'')+(!x.invoice_no&&x.status!=='diambil'&&(x.jasa||[]).length?'<button class="btn btn-sm btn-primary" data-act="servicePay" data-id="'+x.id+'">Bayar di Kasir</button>':'')+'</div></td></tr>').join('')+'</tbody></table></div>':'<div class="empty"><strong>Belum ada data service</strong>Silakan tambah service baru.</div>'; };
   $('#svq').oninput=load; $('#svst').onchange=load; await load();
 }
 function serviceForm(x){
@@ -5716,13 +5763,14 @@ function serviceForm(x){
     title:x.id?'Detail Service':'Service Baru',size:'wide',
     body:'<div class="service-section" data-accent="pelanggan"><div class="service-section-title"><i>👤</i>Data pelanggan</div><div class="service-form-grid">'+
       '<label class="service-field"><span class="sf-label">Nama pelanggan <span class="req">*</span></span><input id="sfName" maxlength="100" placeholder="Contoh: Budi Santoso" value="'+esc(x.customer_name||'')+'"></label>'+
-      '<label class="service-field"><span class="sf-label">Nomor HP <span class="req">*</span></span><input id="sfPhone" type="tel" inputmode="tel" maxlength="30" placeholder="Contoh: 08123456789" value="'+esc(x.phone||'')+'"></label>'+
+      '<label class="service-field"><span class="sf-label">Nomor HP <span class="req">*</span></span><input id="sfPhone" type="tel" inputmode="tel" maxlength="30" placeholder="Contoh: 08123456789" value="'+esc(x.phone||'')+'"><span class="svc-hint" id="sfHint"></span></label>'+
       '</div></div>'+
       '<div class="service-section" data-accent="barang"><div class="service-section-title"><i>▣</i>Data barang</div><div class="service-form-grid">'+
       '<label class="service-field"><span class="sf-label">Nama barang <span class="req">*</span></span><input id="sfItem" maxlength="150" placeholder="Contoh: Acer E5-471" value="'+esc(x.item_name||'')+'"></label>'+
       '<label class="service-field"><span class="sf-label">Warna (jika laptop)</span><input id="sfColor" maxlength="50" placeholder="Contoh: Hitam" value="'+esc(x.item_color||'')+'"></label>'+
       '<label class="service-field full"><span class="sf-label">Kelengkapan</span><textarea id="sfComp" maxlength="500" placeholder="Charger, tas, mouse, dan lainnya">'+esc(x.completeness||'')+'</textarea></label>'+
       '</div></div>'+
+      '<div class="service-section" data-accent="jasa"><div class="service-section-title"><i>🛠</i>Jasa service</div>'+jasaPickHtml(x)+'</div>'+
       '<div class="service-section" data-accent="masalah"><div class="service-section-title"><i>⚠</i>Masalah &amp; status</div>'+
       '<div class="service-form-grid"><label class="service-field full"><span class="sf-label">Masalah <span class="req">*</span></span><textarea id="sfProblem" maxlength="500" placeholder="Jelaskan keluhan atau kerusakan barang">'+esc(x.problem||'')+'</textarea></label>'+
       '<label class="service-field full"><span class="sf-label">Status service</span><div class="service-status-grid" id="sfStatusGrid">'+
@@ -5735,16 +5783,72 @@ function serviceForm(x){
     beforeClose(){ if(!dirty) return true; return window.confirm('Data service belum disimpan. Tutup tanpa menyimpan?'); }
   });
   m.$('[data-close2]').onclick = () => m.close();
+  const sumJasa=()=>{ let s=0; $$('.svc-jasa-row',m.el).forEach(r=>{ const c=$('input[type=checkbox]',r); if(c.checked) s+=Number(c.dataset.price)*Math.max(1,Number($('input[type=number]',r).value)||1); }); const e=$('#sfJasaSum',m.el); if(e) e.textContent=rp(s); };
+  $$('.svc-jasa-row input',m.el).forEach(el=>el.addEventListener('input',sumJasa)); sumJasa();
+  const hint=()=>{ const h=$('#sfHint',m.el), k=waNum($('#sfPhone',m.el).value); if(k.length<9){ h.textContent=''; h.className='svc-hint'; return; } const c=S.customers.find(c=>waNum(c.phone)===k); if(c){ h.textContent='Pelanggan terdaftar: '+c.name; h.className='svc-hint'; if(!$('#sfName',m.el).value.trim()) $('#sfName',m.el).value=c.name; } else { h.textContent='Nomor baru, akan dicatat sebagai pelanggan baru.'; h.className='svc-hint new'; } };
+  $('#sfPhone',m.el).addEventListener('input',hint); hint();
   $$('.service-status-btn',m.el).forEach(b=>b.onclick=()=>{ status=b.dataset.s; dirty=true; $$('.service-status-btn',m.el).forEach(o=>o.setAttribute('aria-pressed', o===b)); });
   $$('input,textarea',m.el).forEach(el=>{ el.addEventListener('input',()=>dirty=true); el.addEventListener('change',()=>dirty=true); });
   $('#sfSave',m.el).onclick=async()=>{
     const btn=$('#sfSave',m.el); if(btn.disabled) return; btn.disabled=true; btn.textContent='Menyimpan…';
     try{
-      const d=await api('serviceSave',{id:x.id||0,customer_name:$('#sfName',m.el).value.trim(),phone:$('#sfPhone',m.el).value.trim(),item_name:$('#sfItem',m.el).value.trim(),item_color:$('#sfColor',m.el).value.trim(),completeness:$('#sfComp',m.el).value.trim(),problem:$('#sfProblem',m.el).value.trim(),status:status,note:$('#sfNote',m.el).value.trim()});
-      dirty=false; m.close(); toast('Service tersimpan','ok'); viewService(); openServicePreview(d);
+      const d=await api('serviceSave',{id:x.id||0,customer_name:$('#sfName',m.el).value.trim(),phone:$('#sfPhone',m.el).value.trim(),item_name:$('#sfItem',m.el).value.trim(),item_color:$('#sfColor',m.el).value.trim(),completeness:$('#sfComp',m.el).value.trim(),problem:$('#sfProblem',m.el).value.trim(),status:status,note:$('#sfNote',m.el).value.trim(),jasa:$$('.svc-jasa-row',m.el).filter(r=>$('input[type=checkbox]',r).checked).map(r=>({product_id:Number($('input[type=checkbox]',r).value),qty:Math.max(1,Number($('input[type=number]',r).value)||1)}))});
+      dirty=false; m.close(); toast('Service tersimpan','ok');
+      if(d.customer_id>0 && !S.customers.some(c=>c.id===d.customer_id)) S.customers.push({id:d.customer_id,name:d.customer_name,phone:d.phone,email:'',address:''});
+      viewService();
+      if(d.status==='tersedia' && x.status!=='tersedia') openSvcWa(d,'siap'); else openServicePreview(d);
     }catch(e){ toast(e.message||'Data service gagal disimpan.','err'); }
     finally{ btn.disabled=false; btn.textContent='Simpan'; }
   };
+}
+
+/* ---------- service: jasa, WhatsApp, bayar di kasir ---------- */
+function waNum(p){ let d=String(p||'').replace(/\D/g,''); if(d.startsWith('0')) d='62'+d.slice(1); else if(d.startsWith('8')) d='62'+d; return d; }
+function jasaTotal(x){ return (x.jasa||[]).reduce((a,j)=>a+j.price*j.qty,0); }
+function jasaPickHtml(x){
+  const list=S.products.filter(p=>p.type==='jasa'), sel={}; (x.jasa||[]).forEach(j=>sel[j.product_id]=j.qty);
+  const locked=!!x.invoice_no;
+  if(!list.length) return '<div class="service-note">ⓘ <span>Belum ada produk bertipe <b>Jasa</b>. Tambahkan di menu Produk supaya jasa bisa dipilih di sini dan dibayar lewat kasir.</span></div>';
+  return '<div class="svc-jasa-list">'+list.map(p=>'<label class="svc-jasa-row"><input type="checkbox" value="'+p.id+'" data-price="'+p.price+'"'+(sel[p.id]?' checked':'')+(locked?' disabled':'')+'><span class="nm">'+esc(p.name)+'</span><span class="pr">'+rp(p.price)+'</span><input type="number" min="1" max="999" value="'+(sel[p.id]||1)+'" aria-label="Jumlah '+esc(p.name)+'"'+(locked?' disabled':'')+'></label>').join('')+'</div>'+
+    '<div class="svc-jasa-sum"><span>Estimasi biaya</span><span id="sfJasaSum">Rp 0</span></div>'+
+    (locked?'<div class="service-note">ⓘ <span>Service ini sudah dibayar (invoice '+esc(x.invoice_no)+'), jasa tidak bisa diubah.</span></div>':'');
+}
+function svcWaText(x,kind){
+  const s=ST(), name=s.store_name||'Hardware Technology';
+  const item=x.item_name+(x.item_color?' ('+x.item_color+')':'');
+  const jl=(x.jasa||[]).map(j=>'- '+j.name+(j.qty>1?' x'+j.qty:'')+' ('+rp(j.price*j.qty)+')').join('\n');
+  const tot=jasaTotal(x);
+  if(kind==='siap') return 'Halo '+x.customer_name+',\n\nService *'+item+'* ('+x.service_no+') sudah *selesai dan siap diambil*.\n'+(tot?'\nTotal biaya: *'+rp(tot)+'*\n':'')+'\nSilakan datang ke '+name+(s.store_address?' ('+s.store_address.replace(/\s*\n\s*/g,', ')+')':'')+' dan bawa struk service ini.\n\nTerima kasih.';
+  return '*'+name+'*\nTanda terima service\n\nNo: '+x.service_no+'\nTanggal: '+dmyhm(x.date_in)+'\nPelanggan: '+x.customer_name+'\nBarang: '+item+(x.completeness?'\nKelengkapan: '+x.completeness:'')+'\nKeluhan: '+x.problem+'\n'+(jl?'\nJasa:\n'+jl+'\n\nEstimasi biaya: *'+rp(tot)+'*\n':'')+'\nSimpan pesan ini dan bawa saat mengambil barang. Terima kasih.';
+}
+function openSvcWa(x,kind){
+  const num=waNum(x.phone);
+  if(num.length<9){ toast('Nomor HP pelanggan tidak valid untuk WhatsApp.','err'); return; }
+  const m=openModal({title:kind==='siap'?'Pemberitahuan siap diambil':'Kirim struk service via WhatsApp',size:'wide',
+    body:'<p class="muted" style="margin:0 0 10px">Ke: <b>'+esc(x.customer_name)+'</b> · '+esc(x.phone)+'</p><label class="service-field"><span class="sf-label">Pesan (boleh diedit sebelum dikirim)</span><textarea id="waMsg" rows="13">'+esc(svcWaText(x,kind))+'</textarea></label><div class="service-note" style="margin-top:10px">ⓘ <span>Tombol di bawah membuka WhatsApp dengan pesan yang sudah terisi. Kirim dari sana.</span></div>',
+    foot:'<button class="btn" data-close2>Nanti saja</button><a class="btn btn-primary" id="waGo" target="_blank" rel="noopener">Buka WhatsApp</a>'});
+  const ta=m.$('#waMsg'), go=m.$('#waGo'), upd=()=>{ go.href='https://wa.me/'+num+'?text='+encodeURIComponent(ta.value); };
+  ta.addEventListener('input',upd); upd();
+  m.$('[data-close2]').onclick=()=>m.close();
+  go.addEventListener('click',()=>setTimeout(()=>m.close(),300));
+}
+async function servicePay(x){
+  if(x.invoice_no){ toast('Service ini sudah dibayar (invoice '+x.invoice_no+').','err'); return; }
+  if(!(x.jasa||[]).length){ toast('Pilih jasa pada service ini dulu (menu Detail).','err'); return; }
+  if(S.cart.length && S.serviceId!==x.id){
+    const y=await confirmBox({title:'Ganti isi keranjang?',message:'Keranjang kasir sedang berisi item lain. Isinya akan diganti dengan jasa service <b>'+esc(x.service_no)+'</b>.',ok:'Ganti'});
+    if(!y) return;
+  }
+  const b=await api('bootstrap');
+  S.settings=b.settings; S.products=b.products; S.categories=b.categories; S.customers=b.customers;
+  const cart=[], hilang=[];
+  x.jasa.forEach(j=>{ const p=S.products.find(q=>q.id===j.product_id); if(!p){ hilang.push(j.name); return; } cart.push({product_id:p.id,name:p.name,price:p.price,qty:j.qty,unit:p.unit,tracked:p.track_stock,max:p.track_stock?p.stock:999999}); });
+  if(!cart.length){ toast('Jasa pada service ini sudah dihapus dari menu Produk. Ubah jasa di Detail service.','err'); return; }
+  if(hilang.length) toast('Jasa tidak ditemukan dan dilewati: '+hilang.join(', '),'err');
+  const k=waNum(x.phone), c=S.customers.find(c=>c.id===x.customer_id)||S.customers.find(c=>waNum(c.phone)===k);
+  S.cart=cart; S.customerId=c?c.id:0; S.discValue=0; S.discType='percent'; S.serviceId=x.id; S.serviceNo=x.service_no;
+  go('kasir');
+  toast('Jasa service dimasukkan ke keranjang. Lanjutkan pembayaran.','ok');
 }
 function serviceStatusLabel(s){return ({proses:'Masih proses',tersedia:'Masih di tempat',diambil:'Sudah diambil'}[s]||s||'-');}
 /** Barcode Code 128 (set B) yang bisa dibaca scanner barcode biasa. */
@@ -5810,18 +5914,22 @@ function servicePartsMarkup(x, paper, what) {
 }
 function openServicePreview(x){
   let paper=S.paper===58?58:80, what=svcWhat();
-  const m=openModal({title:'Preview Struk & Label Service',size:'xl',body:'<div class="service-preview"><div class="service-preview-paper" id="svcPreviewPaper"></div><div><div class="field"><span class="field-label">Ukuran kertas</span><div class="service-paper-options"><label class="service-paper-option"><input type="radio" name="svcPaper" value="58" '+(paper===58?'checked':'')+'> <span><b>58mm</b><small>Struk lebih kecil dan hemat kertas.</small></span></label><label class="service-paper-option"><input type="radio" name="svcPaper" value="80" '+(paper===80?'checked':'')+'> <span><b>80mm</b><small>Lebih lebar untuk detail service.</small></span></label></div></div><div class="field"><span class="field-label">Yang dicetak</span><div class="service-paper-options">'+Object.keys(SVC_WHAT).map(k=>'<label class="service-paper-option"><input type="radio" name="svcWhat" value="'+k+'" '+(what===k?'checked':'')+'> <span><b>'+SVC_WHAT[k]+'</b><small>'+({both:'Struk untuk pelanggan, label ditempel di barang.',struk:'Hanya struk untuk pelanggan.',label:'Hanya label untuk ditempel di barang.'}[k])+'</small></span></label>').join('')+'</div></div><div class="service-note">ⓘ Label berisi data pelanggan, barang, dan barcode nomor service untuk ditempel di barang. Tombol 🖨 Printer untuk memakai printer Bluetooth.</div></div></div>',foot:'<button class="btn" data-close2>Tutup</button><button type="button" class="btn" data-act="prnSetup" title="Atur printer struk">🖨 Printer</button><button class="btn btn-primary" id="svcPrint">Cetak</button>'});
+  const m=openModal({title:'Preview Struk & Label Service',size:'xl',body:'<div class="service-preview"><div class="service-preview-paper" id="svcPreviewPaper"></div><div><div class="field"><span class="field-label">Ukuran kertas</span><div class="service-paper-options"><label class="service-paper-option"><input type="radio" name="svcPaper" value="58" '+(paper===58?'checked':'')+'> <span><b>58mm</b><small>Struk lebih kecil dan hemat kertas.</small></span></label><label class="service-paper-option"><input type="radio" name="svcPaper" value="80" '+(paper===80?'checked':'')+'> <span><b>80mm</b><small>Lebih lebar untuk detail service.</small></span></label></div></div><div class="field"><span class="field-label">Yang dicetak</span><div class="service-paper-options">'+Object.keys(SVC_WHAT).map(k=>'<label class="service-paper-option"><input type="radio" name="svcWhat" value="'+k+'" '+(what===k?'checked':'')+'> <span><b>'+SVC_WHAT[k]+'</b><small>'+({both:'Struk untuk pelanggan, label ditempel di barang.',struk:'Hanya struk untuk pelanggan.',label:'Hanya label untuk ditempel di barang.'}[k])+'</small></span></label>').join('')+'</div></div><div class="service-note">ⓘ Label berisi data pelanggan, barang, dan barcode nomor service untuk ditempel di barang. Tombol 🖨 Printer untuk memakai printer Bluetooth.</div></div></div>',foot:'<button class="btn" data-close2>Tutup</button><button type="button" class="btn" data-act="prnSetup" title="Atur printer struk">🖨 Printer</button><button class="btn" id="svcWaStruk">WA Struk</button>'+(x.status==='tersedia'?'<button class="btn" id="svcWaSiap">WA Siap Diambil</button>':'')+'<button class="btn btn-primary" id="svcPrint">Cetak</button>'});
   m.$('[data-close2]').onclick = () => m.close();
   const draw=()=>$('#svcPreviewPaper',m.el).innerHTML='<div style="display:grid;gap:14px;justify-items:center">'+servicePartsMarkup(x,paper,what).join('')+'</div>';
   $$('input[name="svcPaper"]',m.el).forEach(el=>el.addEventListener('change',()=>{paper=Number(el.value);draw();}));
   $$('input[name="svcWhat"]',m.el).forEach(el=>el.addEventListener('change',()=>{what=el.value;store.set('hdt_svc_print',what);draw();}));
   $('#svcPrint',m.el).onclick=()=>printService(x,paper,what);
+  $('#svcWaStruk',m.el).onclick=()=>openSvcWa(x,'struk');
+  const ws=$('#svcWaSiap',m.el); if(ws) ws.onclick=()=>openSvcWa(x,'siap');
   draw();
 }
 function printService(x,paper,what){ return printThermal('service', { x: x, what: what || svcWhat() }, paper); }
 
 /* ---------- daftar layar ---------- */
-Object.assign(ACT,{serviceNew(){serviceForm();},serviceEdit(t){run(t,async()=>serviceForm(await api('serviceGet',{id:Number(t.dataset.id)})));},servicePrint(t){run(t,async()=>openServicePreview(await api('serviceGet',{id:Number(t.dataset.id)})));}});
+Object.assign(ACT,{serviceNew(){serviceForm();},serviceEdit(t){run(t,async()=>serviceForm(await api('serviceGet',{id:Number(t.dataset.id)})));},servicePrint(t){run(t,async()=>openServicePreview(await api('serviceGet',{id:Number(t.dataset.id)})));},
+  serviceWa(t){run(t,async()=>openSvcWa(await api('serviceGet',{id:Number(t.dataset.id)}),t.dataset.kind));},
+  servicePay(t){run(t,async()=>servicePay(await api('serviceGet',{id:Number(t.dataset.id)})));}});
 Object.assign(ACT, {
   quoteReset() { leaveQuoteOk().then(y => { if (y) { S.quote = newQuote(); S.quoteTab = 'form'; viewPenawaran(); } }); },
   quoteTab(t) { S.quoteTab = t.dataset.tab === 'list' ? 'list' : 'form'; viewPenawaran(); },
